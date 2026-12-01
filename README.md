@@ -40,7 +40,9 @@
 
 双击 [克隆与下载入口](./【MacOS】⬆️克隆WindowsOS子仓.command)，使用 [**fzf**](https://github.com/junegunn/fzf) 选择 Git、Release 或两者，再勾选需要的 Windows 子仓。首次使用选择 **Git + Release**，先初始化并更新子仓，再进入 Release 版本和附件选择；目标子仓已经初始化时，也可直接运行 [Release 下载入口](<./【MacOS】⏬按需下载WindowsOS Release.command>)。
 
-每个版本根目录保留本仓 Release 下载快捷入口：`【MacOS】⏬下载当前仓库Release.command` 与 `【WindowsOS】⏬下载当前仓库Release.cmd`。`MacOS/`、`WindowsOS/` 外层另提供合并、分卷与下载三项平台前缀快捷入口，按自身位置及相对路径转发到对应功能包；实施脚本只维护一份，整仓可迁移，单独克隆任一版本仓库也能使用。各版本根目录不再放 `merge.command`、`split.command`。具体入口见各版本 README；Windows 原生下载完成后使用本仓 WindowsOS 工具手工合并。
+每个版本根目录保留本仓 Release 下载快捷入口：`【MacOS】⏬下载当前仓库Release.command` 与 `【WindowsOS】⏬下载当前仓库Release.cmd`。`MacOS/`、`WindowsOS/` 外层另提供合并、分卷与下载三项平台前缀快捷入口，按自身位置及相对路径转发到对应功能包；实施脚本只维护一份，整仓可迁移，单独克隆任一版本仓库也能使用。各版本根目录不再放 `merge.command`、`split.command`。具体入口见各版本 README。
+
+各版本 WindowsOS 下载入口在所选多卷 ISO 校验通过后，打开本平台合并选择并在该次 Release 目录内输出。WindowsOS 分卷与合并可多选，校验后保留源文件和分卷。详见各版本的 WindowsOS 工具说明。
 
 所有菜单优先使用 fzf：单选用方向键或输入搜索，`Enter` 确认；多选用 `Enter` 勾选 / 取消、`Space` 确认、`Ctrl-D` 清空，`Esc` 取消。Release 下载入口仅剩一个真实可选项（含搜索后只剩一项）时，按一次 `Space` 即确认并进入下一步。仓库等非下载多选菜单保留 `Ctrl-A` 全选。
 
