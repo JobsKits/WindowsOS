@@ -356,6 +356,57 @@ jobs_prompt_render() {
   fi
 }
 # fzf 通过终端显示搜索提示，选择结果仍走 stdout。
+# 把终端左键作为导航动作，已输入的内容不能落入执行确认。
+# 退页后等当前按键队列安静，再显示上一页，避免旧回车确认新页面。
+jobs_config_drain_input() {
+    [[ -t 0 || -t 2 ]] || return 0
+    local pending_key='' started=$SECONDS
+    while IFS= read -r -s -k 1 -t 0.15 pending_key 2>/dev/null; do
+        [[ "$pending_key" != $'\003' && "$pending_key" != $'\004' ]] || return 130
+        (( SECONDS - started < 2 )) || return 130
+    done
+    return 0
+}
+
+# 终端的普通、应用光标和带修饰键的左方向键共用返回动作。
+jobs_config_bind_left() {
+    local keymap="$1" widget="$2" modifier
+    bindkey -M "$keymap" $'\e[D' "$widget" &&
+        bindkey -M "$keymap" $'\eOD' "$widget" &&
+        bindkey -M "$keymap" $'\e\e[D' "$widget" &&
+        bindkey -M "$keymap" $'\e\eOD' "$widget" || return 1
+    for modifier in {2..8}; do
+        bindkey -M "$keymap" $'\e[1;'"$modifier"D "$widget" || return 1
+    done
+}
+
+jobs_config_back_widget() {
+  config_back_requested=1
+  BUFFER=""
+  zle accept-line
+}
+
+jobs_read_config_answer() {
+  local prompt="${1//\%/%%}" keymap=jobs-config-answer
+  local config_back_requested=0 result_code=0 KEYTIMEOUT=30
+  if jobs_prompt_color_ready; then
+    prompt=$'%{\033[1;31m%}'"$prompt"$'%{\033[0m%}'
+  fi
+  zle -N jobs_config_back_widget || return 1
+  bindkey -N "$keymap" emacs || return 1
+  jobs_config_bind_left "$keymap" jobs_config_back_widget &&
+    bindkey -M "$keymap" '^I' self-insert &&
+    vared -e -M "$keymap" -m "$keymap" -p "$prompt" answer || result_code=$?
+  bindkey -D "$keymap"
+  zle -D jobs_config_back_widget
+  if (( config_back_requested )); then
+    jobs_config_drain_input || return $?
+    return 10
+  fi
+  [[ "$answer" != *$'\e'* ]] || return 130
+  return "$result_code"
+}
+
 jobs_fzf_prompt_style() {
   if [ -t 2 ] && jobs_prompt_color_ready; then
     printf '%s' '--color=prompt:1:bold'
@@ -440,7 +491,7 @@ show_help() {
   print -r -- '仓库多选：Enter 勾选 / 取消；Space 确认（多项空选时先勾选）；Ctrl-A 全选，Ctrl-D 清空，Esc 跳过。'
   print -r -- '附件下载列表：取完整数据后显示；一项只显示该项，多项首行为全选；全选行 Enter / Space 选择全部并进入下载确认，不再用 Ctrl-A 全选。'
   print -r -- 'Release 单选：Enter 确认；仅剩一项时 Space 同样确认；Esc 跳过；选择一片 ISO 会补齐该组全部分卷。'
-  print -r -- '子层按 ← 返回上一选择面板；附件返回 Release，Release 返回仓库或主入口；已完成的下载保留。'
+  print -r -- '子层按 ← 返回上一选择面板；下载确认返回附件，附件返回 Release；已完成的下载保留。'
   print -r -- '下载位置：对应已初始化子仓 Releases/<Release标签>/；通过该仓 info/exclude 仅在本地忽略。'
   print -r -- '  --from-parent          内部交接参数：由已确认的主入口调用，仍要求交互终端和 --repo。'
   print -r -- '  --parent-back          内部交接参数：允许 ← 返回主入口的上一选择面板。'
@@ -717,7 +768,7 @@ choose_with_fzf() {
   fi
   if [[ -n "$back_title" ]]; then
     hint+=$'\n'"← 返回$back_title"
-    options+=(--expect=left)
+    options+=(--expect=left,shift-left,alt-left,ctrl-left,alt-shift-left,ctrl-alt-left,ctrl-shift-left,ctrl-alt-shift-left)
   fi
   for record in "${(@f)rows}"; do
     (( position++ ))
@@ -734,8 +785,10 @@ choose_with_fzf() {
   [[ -n "$start_action" ]] && options+=(--bind="start:$start_action")
   options+=(--header="$title｜$hint" --footer="$hint")
   FZF_PICKED="$(print -r -- "$rows" | FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= fzf "${options[@]}")" || result=$?
-  if [[ -n "$back_title" && "${FZF_PICKED%%$'\n'*}" == left && ( "$result" == 0 || "$result" == 1 ) ]]; then
+  local pressed_key="${FZF_PICKED%%$'\n'*}"
+  if [[ -n "$back_title" && ( "$pressed_key" == left || "$pressed_key" == *-left ) && ( "$result" == 0 || "$result" == 1 ) ]]; then
     FZF_PICKED=""
+    jobs_config_drain_input || return $?
     return 10
   fi
   if (( result == 1 || result == 130 )); then
@@ -1487,7 +1540,9 @@ confirm_and_download() {
   log '➤ 下载时显示当前附件序号；curl 的 % 为本次传输百分比，Speed 为字节/秒，Time Left 为预计剩余时间。'
   log '➤ 多卷 ISO 全部下载并校验通过后，运行子仓 MacOS 合并功能包，扫描并输出到本次 Release 目录；单文件不合并。'
   prepare_download_confirmation_input || exit 1
-  IFS= read -r "answer?$(jobs_prompt_render '开始本版下载？回车或空格后回车执行；输入非空白内容后回车则不执行：')" || exit 1
+  jobs_read_config_answer '开始本版下载？回车或空格后回车执行；输入非空白内容后回车则不执行；← 返回附件选择：' || result=$?
+  (( result == 10 )) && return 10
+  (( result == 0 )) || exit 1
   if [[ "$answer" == *[^[:space:]]* ]]; then
     log "ℹ 本版未启动下载：最终确认收到非空白内容，按当前规则未执行；$repository / $(display_text "$tag")。"
     (( USER_SKIP_COUNT++ ))
@@ -1575,6 +1630,7 @@ fetch_assets_with_recovery() {
 # 共用在线和历史计划的附件选择、分卷补齐及最终下载确认。
 select_release_assets() {
   local repository="$1" tag="$2" back_title="$3" count=0 number=0 asset="" name="" bytes="" rows="" result=0
+  local -a picked_numbers=()
   count="$(print -r -- "$ASSETS_JSON" | jq 'length')"
   if (( count == 0 )); then
     log '⚠ 本版没有可下载附件，可返回选择其它版本。'
@@ -1588,14 +1644,19 @@ select_release_assets() {
     bytes="$(print -r -- "$asset" | jq -r '.size')"
     rows+="$number"$'\t'"$name｜$(format_bytes "$bytes")"$'\n'
   done
-  FZF_INITIAL_NUMBERS=()
-  choose_with_fzf multi "$repository：选择附件（分卷将补齐）" "${rows%$'\n'}" "$back_title" download || result=$?
-  (( result != 0 )) && return "$result"
-  for number in "${SELECTED_NUMBERS[@]}"; do
-    (( number >= 1 && number <= count )) || return 1
+  while true; do
+    FZF_INITIAL_NUMBERS=("${picked_numbers[@]}")
+    result=0
+    choose_with_fzf multi "$repository：选择附件（分卷将补齐）" "${rows%$'\n'}" "$back_title" download || result=$?
+    (( result != 0 )) && return "$result"
+    for number in "${SELECTED_NUMBERS[@]}"; do
+      (( number >= 1 && number <= count )) || return 1
+    done
+    picked_numbers=("${SELECTED_NUMBERS[@]}")
+    expand_split_groups || return 1
+    confirm_and_download "$repository" "$tag" || result=$?
+    (( result == 10 )) || return "$result"
   done
-  expand_split_groups || return 1
-  confirm_and_download "$repository" "$tag"
 }
 # 本地历史版本单独导航，不将旧附件记录伪装成实时 Release 对象。
 process_recorded_repository() {

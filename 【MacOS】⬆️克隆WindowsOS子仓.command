@@ -3,7 +3,7 @@
 # - 脚本名称：【MacOS】⬆️克隆WindowsOS子仓.command
 # - 核心用途：选择 Windows 子仓，安全同步分支最新，可向下递归，并可另选 Release 附件。
 # - 影响范围：仅所选子树的工作区、跟踪分支与本地子模块登记；不暂存、不提交、不推送。
-# - 运行提示：先阅读自述并按回车确认；执行前再次确认，回车执行，任意字符后回车跳过，Ctrl+C 取消。
+# - 运行提示：先阅读自述并按回车确认；执行前可按 ← 修改上一页，回车执行，任意字符后回车跳过。
 # shell: zsh
 
 # >>> Jobs terminal style protection v1 >>>
@@ -356,6 +356,57 @@ jobs_prompt_render() {
   fi
 }
 # fzf 通过终端显示搜索提示，选择结果仍走 stdout。
+# 把终端左键作为导航动作，已输入的内容不能落入执行确认。
+# 退页后等当前按键队列安静，再显示上一页，避免旧回车确认新页面。
+jobs_config_drain_input() {
+    [[ -t 0 || -t 2 ]] || return 0
+    local pending_key='' started=$SECONDS
+    while IFS= read -r -s -k 1 -t 0.15 pending_key 2>/dev/null; do
+        [[ "$pending_key" != $'\003' && "$pending_key" != $'\004' ]] || return 130
+        (( SECONDS - started < 2 )) || return 130
+    done
+    return 0
+}
+
+# 终端的普通、应用光标和带修饰键的左方向键共用返回动作。
+jobs_config_bind_left() {
+    local keymap="$1" widget="$2" modifier
+    bindkey -M "$keymap" $'\e[D' "$widget" &&
+        bindkey -M "$keymap" $'\eOD' "$widget" &&
+        bindkey -M "$keymap" $'\e\e[D' "$widget" &&
+        bindkey -M "$keymap" $'\e\eOD' "$widget" || return 1
+    for modifier in {2..8}; do
+        bindkey -M "$keymap" $'\e[1;'"$modifier"D "$widget" || return 1
+    done
+}
+
+jobs_config_back_widget() {
+  config_back_requested=1
+  BUFFER=""
+  zle accept-line
+}
+
+jobs_read_config_answer() {
+  local prompt="${1//\%/%%}" keymap=jobs-config-answer
+  local config_back_requested=0 result_code=0 KEYTIMEOUT=30
+  if jobs_prompt_color_ready; then
+    prompt=$'%{\033[1;31m%}'"$prompt"$'%{\033[0m%}'
+  fi
+  zle -N jobs_config_back_widget || return 1
+  bindkey -N "$keymap" emacs || return 1
+  jobs_config_bind_left "$keymap" jobs_config_back_widget &&
+    bindkey -M "$keymap" '^I' self-insert &&
+    vared -e -M "$keymap" -m "$keymap" -p "$prompt" answer || result_code=$?
+  bindkey -D "$keymap"
+  zle -D jobs_config_back_widget
+  if (( config_back_requested )); then
+    jobs_config_drain_input || return $?
+    return 10
+  fi
+  [[ "$answer" != *$'\e'* ]] || return 130
+  return "$result_code"
+}
+
 jobs_fzf_prompt_style() {
   if [ -t 2 ] && jobs_prompt_color_ready; then
     printf '%s' '--color=prompt:1:bold'
@@ -415,7 +466,7 @@ show_script_intro_and_wait() {
   intro_line title 'WindowsOS 子仓与 Release 可选拉取'
   intro_line body '1、选择 Git 更新、Release 附件，或两者；再多选 Windows 版本。'
   intro_line body '2、Git 仅安全快进所选子树到目标分支最新；保留本地源码、暂存和独有提交。'
-  intro_line body '3、模式、子仓与同步范围使用 fzf；子层按 ← 返回上层；附件存放到对应子仓 Releases/<标签>/。'
+  intro_line body '3、模式、子仓与同步范围使用 fzf；子层及执行确认按 ← 返回上一页；附件存放到对应子仓 Releases/<标签>/。'
   intro_line body "4、不提交、不推送；日志：$LOG_FILE；Ctrl+C 取消。"
   if (( HELP_ONLY || READ_ONLY )); then
     return 0
@@ -479,7 +530,7 @@ parse_options() {
     print -r -- '用法：/bin/zsh 脚本.command [--repo WindowsOS_7 ...] [--mode git|release|both] [--direct]'
     print -r -- '默认使用 fzf 选择模式、子仓与递归范围；--direct 仅直属，--list 只列本地登记。'
     print -r -- 'fzf 多选：Enter 勾选/取消，Space 确认；Ctrl-A 全选、Ctrl-D 清空、Esc 取消；空选不执行。'
-    print -r -- '子层按 ← 返回上一选择面板并保留已选项；Release 可返回主入口，已完成操作保留，重新执行仍需确认。'
+    print -r -- '子层与执行确认按 ← 返回上一选择面板；只下载 Release 模式可返回主入口。'
     print -r -- '需要可用的 fzf（支持 --footer）；缺失时可自行运行 brew install fzf，不回退数字菜单。'
     print -r -- '普通运行始终需要终端确认；不提供静默覆盖、提交或推送选项。'
     exit 0
@@ -528,7 +579,7 @@ choose_with_fzf() {
   fi
   if [[ -n "$back_title" ]]; then
     hint+=$'\n'"← 返回$back_title"
-    options+=(--expect=left)
+    options+=(--expect=left,shift-left,alt-left,ctrl-left,alt-shift-left,ctrl-alt-left,ctrl-shift-left,ctrl-alt-shift-left)
   fi
   for row in "${candidates[@]}"; do
     (( position++ ))
@@ -545,7 +596,9 @@ choose_with_fzf() {
   [[ -n "$start_action" ]] && options+=(--bind="start:$start_action")
   options+=(--header="$hint" --footer="$hint")
   result="$(printf '%s\n' "$@" | FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= FZF_DEFAULT_COMMAND= "$FZF_BIN" "${options[@]}")" || result_code=$?
-  if [[ -n "$back_title" && "${result%%$'\n'*}" == left && ( "$result_code" == 0 || "$result_code" == 1 ) ]]; then
+  local pressed_key="${result%%$'\n'*}"
+  if [[ -n "$back_title" && ( "$pressed_key" == left || "$pressed_key" == *-left ) && ( "$result_code" == 0 || "$result_code" == 1 ) ]]; then
+    jobs_config_drain_input || return $?
     return 10
   fi
   case "$result_code" in
@@ -640,7 +693,7 @@ select_scope() {
     done
   fi
   [[ -n "$SCOPE_STEP" ]] || SCOPE_STEP=mode
-  while [[ "$SCOPE_STEP" != confirm ]]; do
+  while true; do
     case "$SCOPE_STEP" in
       mode)
         if (( ! MODE_FIXED )); then
@@ -703,11 +756,26 @@ select_scope() {
         fi
         SCOPE_STEP=confirm
         ;;
+      confirm)
+        log_message "计划：mode=$MODE，向下递归=$RECURSIVE，子仓=${(j:, :)SELECTED}"
+        local prompt='直接回车执行所选任务；输入任意字符后回车跳过'
+        answer=""
+        if [[ -n "$LAST_SCOPE_STEP" ]]; then
+          result_code=0
+          jobs_read_config_answer "$prompt；← 返回上一页配置：" || result_code=$?
+          if (( result_code == 10 )); then
+            SCOPE_STEP="$LAST_SCOPE_STEP"
+            continue
+          fi
+          (( result_code == 0 )) || exit 1
+        else
+          IFS= read -r "answer?$(jobs_prompt_render "$prompt：")" || exit 1
+        fi
+        [[ -z "$answer" ]] || { log_message 'ℹ 已跳过所选任务，Git 和 Release 均未执行。'; exit 0; }
+        return 0
+        ;;
     esac
   done
-  log_message "计划：mode=$MODE，向下递归=$RECURSIVE，子仓=${(j:, :)SELECTED}"
-  IFS= read -r "answer?$(jobs_prompt_render '直接回车执行所选任务；输入任意字符后回车跳过：')" || exit 1
-  [[ -z "$answer" ]] || { log_message 'ℹ 已跳过所选任务，Git 和 Release 均未执行。'; exit 0; }
 }
 # 解析父仓默认下载 remote，与 Git 子模块的相对地址规则一致。
 default_remote() {
@@ -859,7 +927,7 @@ execute_plan() {
       esac
     done
     log_message "Release 目标：对应子仓 / Releases / <标签>；即将选择版本与附件。"
-    [[ -n "$LAST_SCOPE_STEP" ]] && release_args+=(--parent-back)
+    [[ "$MODE" == release && -n "$LAST_SCOPE_STEP" ]] && release_args+=(--parent-back)
     /bin/zsh "$release_entry" --from-parent "${release_args[@]}" || result_code=$?
     (( result_code == 10 )) && return 10
     (( result_code == 0 )) || fail 'Release 阶段失败；查看该入口日志，已经下载的文件和断点保留。'
@@ -870,7 +938,7 @@ execute_plan() {
     log_message "ℹ 流程结束；Release 实际下载、已存在与跳过数量见该阶段汇总。父仓 gitlink 差异留待审阅，不提交、不推送。日志：$LOG_FILE"
   fi
 }
-# 承接 Release 的返回信号，回到上一选择层，已有结果保留且重新执行仍需确认。
+# 仅 Release 模式可从下载配置回到主入口。
 select_and_execute_plan() {
   local result_code=0
   while true; do
@@ -878,7 +946,7 @@ select_and_execute_plan() {
     result_code=0
     execute_plan || result_code=$?
     (( result_code == 10 )) || return "$result_code"
-    log_message 'ℹ 已返回主入口选择；已完成的 Git 更新和附件保留，重新执行仍需确认。'
+    log_message 'ℹ 已返回主入口选择；已完成的附件保留，继续仍需确认。'
     SCOPE_STEP="$LAST_SCOPE_STEP"
   done
 }

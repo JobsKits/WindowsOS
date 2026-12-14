@@ -3,7 +3,7 @@
 # - 脚本名称：【MacOS】⬆️Git添加WindowsOS子模块.command
 # - 核心用途：增量关联六个 Windows 子仓，登记 .gitmodules 与真实 gitlink。
 # - 影响范围：仅新增子仓的工作区、父仓 .gitmodules / gitlink 索引及本地登记；不提交、不推送。
-# - 运行提示：先读自述并按回车确认；添加前再次确认，回车跳过；--dry-run 只检查不写入。
+# - 运行提示：自述后回车进入预检；登记确认直接回车或按 ← 取消；--dry-run 只读。
 # shell: zsh
 
 # >>> Jobs terminal style protection v1 >>>
@@ -355,6 +355,57 @@ jobs_prompt_render() {
     printf '%s' "$1"
   fi
 }
+# 把终端左键作为导航动作，已输入的内容不能落入执行确认。
+# 退页后等当前按键队列安静，再显示上一页，避免旧回车确认新页面。
+jobs_config_drain_input() {
+    [[ -t 0 || -t 2 ]] || return 0
+    local pending_key='' started=$SECONDS
+    while IFS= read -r -s -k 1 -t 0.15 pending_key 2>/dev/null; do
+        [[ "$pending_key" != $'\003' && "$pending_key" != $'\004' ]] || return 130
+        (( SECONDS - started < 2 )) || return 130
+    done
+    return 0
+}
+
+# 终端的普通、应用光标和带修饰键的左方向键共用返回动作。
+jobs_config_bind_left() {
+    local keymap="$1" widget="$2" modifier
+    bindkey -M "$keymap" $'\e[D' "$widget" &&
+        bindkey -M "$keymap" $'\eOD' "$widget" &&
+        bindkey -M "$keymap" $'\e\e[D' "$widget" &&
+        bindkey -M "$keymap" $'\e\eOD' "$widget" || return 1
+    for modifier in {2..8}; do
+        bindkey -M "$keymap" $'\e[1;'"$modifier"D "$widget" || return 1
+    done
+}
+
+jobs_config_back_widget() {
+  config_back_requested=1
+  BUFFER=""
+  zle accept-line
+}
+
+jobs_read_config_answer() {
+  local prompt="${1//\%/%%}" keymap=jobs-config-answer
+  local config_back_requested=0 result_code=0 KEYTIMEOUT=30
+  if jobs_prompt_color_ready; then
+    prompt=$'%{\033[1;31m%}'"$prompt"$'%{\033[0m%}'
+  fi
+  zle -N jobs_config_back_widget || return 1
+  bindkey -N "$keymap" emacs || return 1
+  jobs_config_bind_left "$keymap" jobs_config_back_widget &&
+    bindkey -M "$keymap" '^I' self-insert &&
+    vared -e -M "$keymap" -m "$keymap" -p "$prompt" answer || result_code=$?
+  bindkey -D "$keymap"
+  zle -D jobs_config_back_widget
+  if (( config_back_requested )); then
+    jobs_config_drain_input || return $?
+    return 10
+  fi
+  [[ "$answer" != *$'\e'* ]] || return 130
+  return "$result_code"
+}
+
 # 日志记录纯文本，终端继续保留本来的状态样式。
 jobs_log_tee() {
   JOBS_RUN_LOG_FILE="$1" /usr/bin/awk -v color="$([ -t 1 ] && jobs_prompt_color_ready && printf 1)" '
@@ -519,7 +570,7 @@ prepare_registration_plan() {
 }
 # 确认后仅登记缺失项，使用 Git 官方命令生成关联与归集元数据。
 apply_registration_plan() {
-  local answer="" name url actual parent_remote parent_url backup_dir
+  local answer="" result_code=0 name url actual parent_remote parent_url backup_dir
   if (( DRY_RUN )); then
     log_message "✔ 只读预检完成，缺少 ${#MISSING_NAMES} 项；没有写入或下载。"
     return 0
@@ -530,8 +581,13 @@ apply_registration_plan() {
     log_message '✔ 六仓均已登记；不更新子仓、不修改已有配置或索引。'
     return 0
   fi
-  read -r "answer?$(jobs_prompt_render '输入任意字符后回车登记所列新增项；直接回车跳过：')" || exit 1
-  [[ -n "$answer" ]] || return 0
+  jobs_read_config_answer '输入任意字符后回车登记所列新增项；直接回车跳过；← 取消本次登记：' || result_code=$?
+  if (( result_code == 10 )); then
+    log_message 'ℹ 已取消本次登记。'
+    return 0
+  fi
+  (( result_code == 0 )) || exit 1
+  [[ -n "${answer//[[:space:]]/}" ]] || return 0
   backup_dir="$(mktemp -d "${TMPDIR:-/tmp}/windowsos-registration.XXXXXX")" || fail '无法建立登记前备份。'
   if [[ -f "$SCRIPT_DIR/.gitmodules" ]]; then
     cp -p "$SCRIPT_DIR/.gitmodules" "$backup_dir/gitmodules.before" || fail '备份 .gitmodules 失败。'
