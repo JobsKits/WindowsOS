@@ -417,7 +417,21 @@ jobs_fzf_prompt_style() {
 # 日志记录纯文本，终端继续保留本来的状态样式。
 jobs_log_tee() {
   JOBS_RUN_LOG_FILE="$1" /usr/bin/awk -v color="$([ -t 1 ] && jobs_prompt_color_ready && printf 1)" '
+    function withExitColor(value, result, at, size, code, prefix, style) {
+      result = ""
+      while (match(value, /(退出码|退出状态码|[Ee]xit [Cc]ode|命令返回)[[:space:]:=：为]*-?[0-9]+/)) {
+        at = RSTART; size = RLENGTH; code = substr(value, at, size)
+        match(code, /-?[0-9]+$/); code = substr(code, RSTART)
+        prefix = substr(value, 1, at + size - length(code) - 1)
+        style = ""
+        if (match(prefix, esc "\\[[0-9;:]*m")) style = substr(prefix, RSTART, RLENGTH)
+        result = result prefix esc (code + 0 == 0 ? "[1;32m" : "[1;31m") code esc "[0m" style
+        value = substr(value, at + size)
+      }
+      return result value
+    }
     BEGIN {
+      esc = sprintf("%c", 27)
       logfile = ENVIRON["JOBS_RUN_LOG_FILE"]
       sgr = sprintf("%c", 27) "\\[[0-9;]*m"
     }
@@ -426,7 +440,7 @@ jobs_log_tee() {
       gsub(sgr, "", plain)
       print plain >> logfile
       if (close(logfile) != 0) exit 1
-      if (color == "1") print $0
+      if (color == "1") print withExitColor($0)
       else print plain
       fflush()
     }

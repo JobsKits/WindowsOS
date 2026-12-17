@@ -417,7 +417,21 @@ jobs_fzf_prompt_style() {
 # 日志记录纯文本，终端继续保留本来的状态样式。
 jobs_log_tee() {
   JOBS_RUN_LOG_FILE="$1" /usr/bin/awk -v color="$([ -t 1 ] && jobs_prompt_color_ready && printf 1)" '
+    function withExitColor(value, result, at, size, code, prefix, style) {
+      result = ""
+      while (match(value, /(退出码|退出状态码|[Ee]xit [Cc]ode|命令返回)[[:space:]:=：为]*-?[0-9]+/)) {
+        at = RSTART; size = RLENGTH; code = substr(value, at, size)
+        match(code, /-?[0-9]+$/); code = substr(code, RSTART)
+        prefix = substr(value, 1, at + size - length(code) - 1)
+        style = ""
+        if (match(prefix, esc "\\[[0-9;:]*m")) style = substr(prefix, RSTART, RLENGTH)
+        result = result prefix esc (code + 0 == 0 ? "[1;32m" : "[1;31m") code esc "[0m" style
+        value = substr(value, at + size)
+      }
+      return result value
+    }
     BEGIN {
+      esc = sprintf("%c", 27)
       logfile = ENVIRON["JOBS_RUN_LOG_FILE"]
       sgr = sprintf("%c", 27) "\\[[0-9;]*m"
     }
@@ -426,7 +440,7 @@ jobs_log_tee() {
       gsub(sgr, "", plain)
       print plain >> logfile
       if (close(logfile) != 0) exit 1
-      if (color == "1") print $0
+      if (color == "1") print withExitColor($0)
       else print plain
       fflush()
     }
@@ -487,7 +501,7 @@ show_help() {
   print -r -- '依赖：zsh、Git、curl、jq、shasum；交互选择另需支持本入口按键的 fzf，只检查不自动安装。'
   print -r -- '下载互斥与遗留传输核验使用 macOS 自带的 zsh/system、ps、lsof。'
   print -r -- '缺少选择器时可自行运行 brew install fzf；--list 不需要 fzf 或已初始化子仓。'
-  print -r -- '公开 GitHub API 匿名读取清单，附件使用官方直链；清单明确限流时自动等到恢复，Ctrl+C 或关窗可结束。'
+  print -r -- '公开 GitHub API 匿名读取清单，附件按出口选择可信来源并校验；清单明确限流时自动等到恢复，Ctrl+C 或关窗可结束。'
   print -r -- '仓库多选：Enter 勾选 / 取消；Space 确认（多项空选时先勾选）；Ctrl-A 全选，Ctrl-D 清空，Esc 跳过。'
   print -r -- '附件下载列表：取完整数据后显示；一项只显示该项，多项首行为全选；全选行 Enter / Space 选择全部并进入下载确认，不再用 Ctrl-A 全选。'
   print -r -- 'Release 单选：Enter 确认；仅剩一项时 Space 同样确认；Esc 跳过；选择一片 ISO 会补齐该组全部分卷。'
@@ -1279,8 +1293,24 @@ download_progress_stream() {
   (( ! terminal )) || printf '\n' >&2
   return 0
 }
+# 只为有官方摘要的新附件检查镜像；续传沿用 GitHub 身份和最终校验。
+release_mirror_url() {
+  local address="$1" region="${JOBS_DOWNLOAD_REGION:-}" trace="" result=0
+  local pattern='^https://github[.]com/JobsKits/(WindowsOS_[a-zA-Z0-9.]+)/releases/download/([^/?#]+)/([^/?#]+)$'
+  [[ ! -e "$HOME/.curlrc" && ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/curlrc" && -z "${CURL_HOME+x}" ]] || return 1
+  if [[ -z "$region" ]]; then
+    trace="$(curl -q -fsS --proto '=https' --connect-timeout 2 --max-time 3 --max-filesize 4096 \
+      https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)" || result=$?
+    (( result == 0 )) || return "$result"
+    region="$(print -r -- "$trace" | LC_ALL=C awk '/^loc=/{n++; if ($0=="loc=CN") cn=1} END{if(n==1 && cn) print "CN"}')"
+  fi
+  [[ "$region" == (CN|cn) && "$address" =~ "$pattern" ]] || return 1
+  print -r -- "https://mirrors.sdu.edu.cn/github-release/JobsKits_${match[1]}/${match[2]}/${match[3]}"
+}
 # 当前附件持续传输并校验，退避封顶但不限制次数；问题断点保留一份后重取。
 download_with_retry() (
+  local target="" mirror="" route_code=0
+  local -a transfer
   local address="$1" partial="$2" expected_bytes="$3" digest="${4:-}" headers="" metrics="" rejected_directory="" reason=""
   local http_code=0 connect_code=0 result=0 verification=0 attempt=0 actual_size=0 delay=0 rate=0 restart=0 network_backoff=1 rate_backoff=60 fallback=0
   [[ "$expected_bytes" == <-> ]] || return 1
@@ -1315,10 +1345,22 @@ download_with_retry() (
     metrics='000 000'
     : > "$headers" || return 75
     if (( actual_size < expected_bytes )); then
-      metrics="$(curl --fail --location --no-silent --show-error --progress-meter --proto '=https' --proto-redir '=https' \
-        --connect-timeout 15 --speed-time 60 --speed-limit 1024 --continue-at - --output "$partial" \
-        --dump-header "$headers" --write-out '%{http_code} %{http_connect}' \
-        "$address" 2> >(download_progress_stream))" || result=$?
+      target="$address"
+      transfer=(--location --connect-timeout 15 --speed-time 20 --speed-limit 65536)
+      if (( attempt == 1 && actual_size == 0 )) && [[ -n "$digest" ]]; then
+        mirror="$(release_mirror_url "$address")" || route_code=$?
+        (( route_code < 128 )) || return "$route_code"
+        if [[ -n "$mirror" ]]; then
+          target="$mirror"
+          transfer=(-q --connect-timeout 4 --speed-time 20 --speed-limit 65536 --max-filesize "$expected_bytes")
+        fi
+      elif (( attempt > 1 )); then
+        transfer=(--location --http1.1 --connect-timeout 15 --speed-time 60 --speed-limit 1024)
+      fi
+      log "➤ 下载来源：$target"
+      metrics="$(curl "${transfer[@]}" --fail --no-silent --show-error --progress-meter --proto '=https' --proto-redir '=https' \
+        --continue-at - --output "$partial" --dump-header "$headers" --write-out '%{http_code} %{http_connect}' \
+        "$target" 2> >(download_progress_stream))" || result=$?
     fi
     (( result == 129 )) && return 129
     (( result == 130 || result == 143 )) && return 130
@@ -1331,6 +1373,15 @@ download_with_retry() (
       verification=0
       verify_asset_file "$partial" "$expected_bytes" "$digest" || verification=$?
       (( verification == 0 || verification == 75 )) && return "$verification"
+    fi
+    if [[ -n "$mirror" && "$target" == "$mirror" ]]; then
+      case "$result" in
+        0|5|6|7|16|18|22|28|33|35|52|55|56|60|63|92)
+          log '⚠ 镜像未完成或校验不符，下一次使用 GitHub 官方直链。'
+          mirror=""
+          (( actual_size < expected_bytes )) && continue
+          ;;
+      esac
     fi
     case "$result" in
       1|2|3|4|23|26|27|43|48|63|77)
@@ -1409,7 +1460,7 @@ download_asset() {
   log "📦 对象：$repository / $(display_text "$tag") / $name"
   log "🌐 平台 / 主机：GitHub / github.com"
   log "📥 来源地址：$address"
-  log '📡 传输方式：官方附件直链；HTTPS 重定向由 curl 跟随，不逐片调用 GitHub API。'
+  log '📡 传输方式：依据官方清单按地区下载，保留断点，不逐片调用 GitHub API。'
   log "📂 目标位置：$destination"
   log "➤ 大小：$(format_bytes "$bytes")；SHA256：${digest:-API 未提供，仅核对大小}"
   if [[ -L "$destination" || -L "$partial" || -L "$metadata" || ( -e "$destination" && ! -f "$destination" ) || ( -e "$partial" && ! -f "$partial" ) || ( -e "$metadata" && ! -f "$metadata" ) ]]; then
