@@ -450,12 +450,17 @@ show_script_intro_and_wait() {
   intro_line body "4、日志：$LOG_FILE；--dry-run 只读预检，不下载、不创建日志。"
   (( DRY_RUN || HELP_ONLY )) && return 0
   [[ -t 0 ]] || { print -u2 -r -- '✖ 当前没有可交互输入，请在终端运行；只读可用 --dry-run。'; exit 1; }
-  read -r "answer?$(jobs_prompt_render '已了解用途与影响，按回车继续；Ctrl+C 取消：')" || exit 1
+  local intro_input
+  while true; do
+    jobs_prompt_render '按回车继续，Ctrl+C 取消。' >&2
+    IFS= read -r intro_input || exit 130
+    [[ -z "$intro_input" ]] && break
+  done
 }
-# 自述标题红色加粗、正文蓝色，非彩色环境输出纯文本。
+# 自述标题与正文统一绿色，非彩色环境输出纯文本。
 intro_line() {
-  local code='0;34'
-  [[ "$1" == title ]] && code='1;31'
+  local code='0;32'
+  [[ "$1" == title ]] && code='1;32'
   if [[ -t 1 && -n "${TERM:-}" && "$TERM" != dumb && -z "${NO_COLOR+x}" && -z "${SOURCETREE:-}${SOURCE_TREE:-}" ]]; then
     printf '\033[%sm%s\033[0m\n' "$code" "$2"
   else

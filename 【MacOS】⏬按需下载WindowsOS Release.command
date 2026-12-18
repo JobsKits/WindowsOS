@@ -483,8 +483,8 @@ typeset -a FZF_INITIAL_NUMBERS=()
 
 # 按终端能力渲染内置说明，日志始终保留纯文本。
 intro_line() {
-  local role="$1" message="$2" color="0;34"
-  [[ "$role" == title ]] && color="1;31"
+  local role="$1" message="$2" color="0;32"
+  [[ "$role" == title ]] && color="1;32"
   if [[ -t 1 ]] && jobs_prompt_color_ready; then
     printf '\033[%sm%s\033[0m\n' "$color" "$message"
   else
@@ -549,7 +549,12 @@ show_script_intro_and_wait() {
     intro_line body '已从主入口进入 Release 阶段；接下来用 fzf 选择版本和附件，最后确认下载。'
     return 0
   fi
-  read -r "answer?$(jobs_prompt_render '已了解用途与影响，按回车继续；Ctrl+C 取消：')" || exit 1
+  local intro_input
+  while true; do
+    jobs_prompt_render '按回车继续，Ctrl+C 取消。' >&2
+    IFS= read -r intro_input || exit 130
+    [[ -z "$intro_input" ]] && break
+  done
 }
 # 输出纯文本到终端与本次日志。
 log() {

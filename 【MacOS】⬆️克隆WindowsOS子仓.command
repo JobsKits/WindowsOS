@@ -486,12 +486,17 @@ show_script_intro_and_wait() {
     return 0
   fi
   [[ -t 0 ]] || { print -u2 -r -- '✖ 当前没有可交互输入，请在终端运行；只读可用 --help / --list。'; exit 1; }
-  read -r "answer?$(jobs_prompt_render '已了解用途与影响，按回车继续；Ctrl+C 取消：')" || exit 1
+  local intro_input
+  while true; do
+    jobs_prompt_render '按回车继续，Ctrl+C 取消。' >&2
+    IFS= read -r intro_input || exit 130
+    [[ -z "$intro_input" ]] && break
+  done
 }
 # 在支持颜色的终端显示自述层级，其它环境降级为纯文本。
 intro_line() {
-  local role="$1" message="$2" code='0;34'
-  [[ "$role" == title ]] && code='1;31'
+  local role="$1" message="$2" code='0;32'
+  [[ "$role" == title ]] && code='1;32'
   if [[ -t 1 && -n "${TERM:-}" && "$TERM" != dumb && -z "${NO_COLOR+x}" && -z "${SOURCETREE:-}${SOURCE_TREE:-}" ]]; then
     printf '\033[%sm%s\033[0m\n' "$code" "$message"
   else
